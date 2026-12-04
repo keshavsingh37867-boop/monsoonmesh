@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">MonsoonMesh</string>
+    <string name="mesh_channel_name">MonsoonMesh P2P Radio</string>
+    <string name="mesh_channel_desc">Maintains offline BLE beacon discovery and Wi-Fi Direct SOS relays during power outages.</string>
+</resources>

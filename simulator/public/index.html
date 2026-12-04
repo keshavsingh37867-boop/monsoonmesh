@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MonsoonMesh | Offline BLE &amp; Wi-Fi Direct SOS Simulator</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to simulator workspace</a>
+
+  <header class="topbar">
+    <div class="topbar-brand">
+      <svg class="brand-icon" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2" />
+        <circle cx="12" cy="12" r="4" fill="currentColor" />
+        <path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+      </svg>
+      <div>
+        <h1 id="main-content" tabindex="-1">MonsoonMesh Tactical Console</h1>
+        <p class="subtitle">Zero-Cell P2P Emergency Mesh &middot; 24B BLE Discovery + On-Demand Wi-Fi Direct</p>
+      </div>
+    </div>
+
+    <div class="topbar-status" aria-live="polite">
+      <span class="status-pill status-blackout">
+        <span aria-hidden="true">&#9889;</span> Cell Towers: OFFLINE
+      </span>
+      <span id="sim-clock" class="status-pill status-tick">Tick: 0s</span>
+      <span id="stream-badge" class="status-pill status-live">Live Stream</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel map-panel" aria-labelledby="map-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="map-heading">Flood Zone Mesh Topology</h2>
+          <p class="panel-hint">Click a phone node to target SOS or drop battery. Enable Flood Surge mode to paint rising water.</p>
+        </div>
+        <div class="toolbar-group" role="group" aria-label="Simulation playback controls">
+          <button type="button" id="btn-play-pause" class="btn btn-primary" aria-pressed="true">Pause</button>
+          <button type="button" id="btn-step" class="btn">+15s Step</button>
+          <button type="button" id="btn-flood-mode" class="btn" aria-pressed="false">Drop Flood Surge</button>
+        </div>
+      </div>
+
+      <div class="canvas-stage">
+        <canvas id="mesh-canvas" width="1200" height="800" aria-label="Interactive mesh network map showing citizen phones, rescue boats, flood zones, BLE pulses, and Wi-Fi Direct links"></canvas>
+      </div>
+
+      <ul class="legend" aria-label="Map legend">
+        <li><span class="swatch swatch-citizen" aria-hidden="true">&#9679;</span> Citizen Phone</li>
+        <li><span class="swatch swatch-volunteer" aria-hidden="true">&#9670;</span> Volunteer Relay</li>
+        <li><span class="swatch swatch-boat" aria-hidden="true">&#9650;</span> Rescue Boat (DTN Carrier)</li>
+        <li><span class="swatch swatch-gateway" aria-hidden="true">&#9733;</span> Gateway (Uplink Restored)</li>
+        <li><span class="swatch swatch-ble" aria-hidden="true">&#9675;</span> BLE 24B Beacon</li>
+        <li><span class="swatch swatch-wifi" aria-hidden="true">&#8212;</span> On-Demand Wi-Fi Direct Link</li>
+      </ul>
+    </section>
+
+    <aside class="controls-column" aria-label="Scenario and emergency controls">
+      <section class="panel" aria-labelledby="scenario-heading">
+        <h2 id="scenario-heading">Scenario &amp; Protocol Strategy</h2>
+        <form id="config-form" class="stack-form">
+          <div class="field">
+            <label for="select-scenario">Deployment Scenario</label>
+            <select id="select-scenario" name="scenario">
+              <option value="urban_blackout">Urban Monsoon Blackout (Multi-Hop)</option>
+              <option value="flooded_archipelago_scf">Flooded Gap Store-Carry-Forward (Boat Relay)</option>
+              <option value="low_battery_endurance">Low-Battery Survival Endurance</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="select-strategy">Radio Strategy</label>
+            <select id="select-strategy" name="strategy">
+              <option value="hybrid_adaptive">MonsoonMesh Hybrid (BLE + On-Demand Wi-Fi Direct)</option>
+              <option value="ble_only_flood">BLE-Only Unfiltered Flood</option>
+              <option value="naive_wifi_always_on">Naive Always-On Wi-Fi Direct</option>
+            </select>
+          </div>
+
+          <div class="btn-row">
+            <button type="submit" class="btn btn-primary">Apply &amp; Reset</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="sos-heading">
+        <h2 id="sos-heading">Inject Field Alert</h2>
+        <form id="alert-form" class="stack-form">
+          <div class="field">
+            <label for="select-node">Origin Node</label>
+            <select id="select-node" name="nodeId"></select>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label for="select-type">Alert Type</label>
+              <select id="select-type" name="type">
+                <option value="0">SOS Critical (Priority 15)</option>
+                <option value="1">Medical Urgent (Priority 12)</option>
+                <option value="2">Flood Depth Alert (Priority 9)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="input-people">People Trapped</label>
+              <input id="input-people" name="peopleCount" type="number" min="0" max="15" value="4">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="input-depth">Flood Water Depth (<span id="depth-value">185</span> cm)</label>
+            <input id="input-depth" name="waterDepthCm" type="range" min="0" max="350" value="185">
+          </div>
+
+          <label class="checkbox-row" for="input-bulk">
+            <input id="input-bulk" name="includeBulkMedia" type="checkbox" checked>
+            <span>Attach voice clip + flood photo (~13 KB via Wi-Fi Direct)</span>
+          </label>
+
+          <div class="btn-row">
+            <button type="submit" class="btn btn-danger">Broadcast SOS / Alert</button>
+            <button type="button" id="btn-drain-node" class="btn">Test 15% Low Battery</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="kpi-heading">
+        <h2 id="kpi-heading">Live Efficiency Telemetry</h2>
+        <dl class="kpi-grid" id="kpi-grid">
+          <div class="kpi-card">
+            <dt>SOS Delivery Rate</dt>
+            <dd id="kpi-pdr">0%</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>Median Latency</dt>
+            <dd id="kpi-latency">--</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>Avg Energy / Node</dt>
+            <dd id="kpi-energy">0 mAh</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>Est. Battery Survival</dt>
+            <dd id="kpi-survival">--</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>Wi-Fi Direct Joins</dt>
+            <dd id="kpi-wifi-joins">0</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>Storm Frames Suppressed</dt>
+            <dd id="kpi-suppressed">0</dd>
+          </div>
+          <div class="kpi-card">
+            <dt>ECDSA P-256 Verified</dt>
+            <dd id="kpi-crypto">0</dd>
+          </div>
+        </dl>
+      </section>
+    </aside>
+
+    <section class="panel full-span" aria-labelledby="packets-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="packets-heading">Active Emergency Packets &amp; Wire Inspector</h2>
+          <p class="panel-hint">Inspect each 24-byte BLE advertisement frame, hop path, Wi-Fi Direct bulk delivery, and Gateway ACK status.</p>
+        </div>
+        <button type="button" id="btn-run-bench" class="btn">Re-Run Benchmark Suite</button>
+      </div>
+
+      <div tabindex="0" role="region" aria-labelledby="packets-caption" class="table-wrapper">
+        <table>
+          <caption id="packets-caption">Emergency packets currently propagating across the mesh</caption>
+          <thead>
+            <tr>
+              <th scope="col">Packet ID</th>
+              <th scope="col">Origin</th>
+              <th scope="col">Type (Priority)</th>
+              <th scope="col">Water / People</th>
+              <th scope="col">Status</th>
+              <th scope="col">Hops &amp; Route</th>
+              <th scope="col">24B BLE Frame</th>
+            </tr>
+          </thead>
+          <tbody id="packets-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="bench-heading">
+      <h2 id="bench-heading">Strategy Efficiency Comparison</h2>
+      <p class="panel-hint">Automated benchmark across Urban Blackout, Flooded Archipelago, and 1800s Endurance runs.</p>
+      <div tabindex="0" role="region" aria-labelledby="bench-caption" class="table-wrapper">
+        <table>
+          <caption id="bench-caption">Comparative protocol performance across scenarios</caption>
+          <thead>
+            <tr>
+              <th scope="col">Scenario</th>
+              <th scope="col">Strategy</th>
+              <th scope="col">SOS PDR</th>
+              <th scope="col">Energy / Node</th>
+              <th scope="col">Survival</th>
+            </tr>
+          </thead>
+          <tbody id="bench-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="events-heading">
+      <h2 id="events-heading">Live Mesh Event Stream</h2>
+      <ul id="event-log" class="event-list" aria-live="off"></ul>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>MonsoonMesh Prototype &middot; Exact binary wire compatibility with Android Kotlin <code>PacketCodec</code></p>
+  </footer>
+
+  <dialog id="hex-dialog" aria-labelledby="hex-dialog-title">
+    <div class="dialog-head">
+      <h2 id="hex-dialog-title">24-Byte BLE Advertising Frame</h2>
+      <button type="button" id="hex-dialog-close" class="btn">Close</button>
+    </div>
+    <p id="hex-dialog-summary" class="panel-hint"></p>
+    <pre id="hex-dialog-body" class="hex-dump"></pre>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

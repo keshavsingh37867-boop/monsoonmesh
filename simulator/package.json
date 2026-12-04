@@ -1,0 +1,14 @@
+{
+  "name": "monsoonmesh-simulator",
+  "version": "1.0.0",
+  "description": "MonsoonMesh Hybrid BLE + On-Demand Wi-Fi Direct DTN Mesh Simulator, Protocol Engine & Benchmarks",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "bench": "node benchmarks/run_benchmarks.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
