@@ -43,9 +43,18 @@ fun FloodRadarScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Offline Mesh & Flood Hazard Radar",
+            text = "Offline Mesh & Haversine Radar",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Anchor: %.5f, %.5f (%s)".format(
+                state.geoFix.lat,
+                state.geoFix.lon,
+                if (state.geoFix.isLiveFix) state.geoFix.provider else "fallback"
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -108,7 +117,7 @@ fun FloodRadarScreen(
                         Column {
                             Text("${peer.label} (${peer.role})", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${peer.distanceM.toInt()}m · ${peer.rssiDbm} dBm",
+                                "${peer.distanceM.toInt()}m · ${peer.bearingDeg.toInt()}° · ${peer.rssiDbm} dBm",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

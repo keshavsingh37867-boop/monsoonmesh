@@ -189,6 +189,13 @@ export function createSimulatorServer({ port = Number(process.env.PORT ?? 8787) 
         return sendJson(res, 200, cachedBenchmarks);
       }
 
+      if (req.method === 'POST' && pathname === '/api/gateway/ingest') {
+        const body = await readJsonBody(req);
+        const result = sim.ingestExternalGatewayUpload(body);
+        broadcastSnapshot();
+        return sendJson(res, 200, result);
+      }
+
       // Static asset serving
       const safeRelPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
       const fullPath = path.resolve(PUBLIC_DIR, safeRelPath);

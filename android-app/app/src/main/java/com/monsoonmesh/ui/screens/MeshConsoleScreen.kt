@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +30,8 @@ fun MeshConsoleScreen(
     state: MeshUiState,
     onToggleDemoMode: (Boolean) -> Unit,
     onSetDemoBattery: (Int) -> Unit,
+    onGatewayUrlChange: (String) -> Unit,
+    onSyncGatewayNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -58,6 +62,32 @@ fun MeshConsoleScreen(
                         OutlinedButton(onClick = { onSetDemoBattery(80) }) { Text("80% Bat") }
                         OutlinedButton(onClick = { onSetDemoBattery(35) }) { Text("35% Bat") }
                         OutlinedButton(onClick = { onSetDemoBattery(14) }) { Text("14% Survival") }
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Rescue HQ Gateway Bridge", fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = state.gatewayUrl,
+                        onValueChange = onGatewayUrlChange,
+                        label = { Text("Dashboard Base URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onGatewayUrlChange("http://127.0.0.1:8787") }) {
+                            Text("ADB USB")
+                        }
+                        OutlinedButton(onClick = { onGatewayUrlChange("http://10.0.2.2:8787") }) {
+                            Text("Emulator")
+                        }
+                        Button(onClick = onSyncGatewayNow) {
+                            Text("Sync HQ")
+                        }
                     }
                 }
             }

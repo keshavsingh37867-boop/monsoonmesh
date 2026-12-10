@@ -23,7 +23,10 @@ const eventLogEl = document.getElementById('event-log');
 const hexDialog = document.getElementById('hex-dialog');
 const hexDialogClose = document.getElementById('hex-dialog-close');
 const hexDialogSummary = document.getElementById('hex-dialog-summary');
+const hexDialogMedia = document.getElementById('hex-dialog-media');
 const hexDialogBody = document.getElementById('hex-dialog-body');
+const telemetryCanvas = document.getElementById('telemetry-chart');
+const telemetryCtx = telemetryCanvas ? telemetryCanvas.getContext('2d') : null;
 
 let latestSnapshot = null;
 let selectedNodeId = null;
@@ -60,7 +63,40 @@ function formatHexBreakdown(pkt) {
 }
 
 function openHexModal(pkt) {
-  hexDialogSummary.textContent = `Packet ${pkt.messageIdHex} originated at ${pkt.originNodeId} (${pkt.typeName}).`;
+  const sigText = pkt.signatureVerified ? ' · ECDSA P-256 Verified' : '';
+  hexDialogSummary.textContent = `Packet ${pkt.messageIdHex} originated at ${pkt.originNodeId} (${pkt.typeName}${sigText}).`;
+  hexDialogMedia.replaceChildren();
+
+  if (pkt.mediaPreview || pkt.notePreview) {
+    hexDialogMedia.hidden = false;
+    if (pkt.mediaPreview?.mime?.startsWith('image/')) {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img');
+      img.src = pkt.mediaPreview.dataUrl;
+      img.alt = `Flood scene uploaded from ${pkt.originNodeId}`;
+      const cap = document.createElement('figcaption');
+      cap.className = 'panel-hint';
+      cap.textContent = `Verified field photo (${(pkt.mediaPreview.bytes / 1024).toFixed(1)} KB ${pkt.mediaPreview.mime})`;
+      fig.append(img, cap);
+      hexDialogMedia.append(fig);
+    } else if (pkt.mediaPreview?.mime?.startsWith('audio/')) {
+      const p = document.createElement('p');
+      p.className = 'panel-hint';
+      p.textContent = `Verified voice SOS recording (${(pkt.mediaPreview.bytes / 1024).toFixed(1)} KB)`;
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.src = pkt.mediaPreview.dataUrl;
+      hexDialogMedia.append(p, audio);
+    }
+    if (pkt.notePreview) {
+      const noteEl = document.createElement('p');
+      noteEl.textContent = `Field Note: ${pkt.notePreview}`;
+      hexDialogMedia.append(noteEl);
+    }
+  } else {
+    hexDialogMedia.hidden = true;
+  }
+
   hexDialogBody.textContent = formatHexBreakdown(pkt);
   hexDialog.showModal();
 }
@@ -95,6 +131,10 @@ function updateKpis(summary) {
   const cryptoEl = document.getElementById('kpi-crypto');
   if (cryptoEl) {
     cryptoEl.textContent = `${summary.cryptoVerifiedBundles ?? 0} verified`;
+  }
+  const prophetEl = document.getElementById('kpi-prophet');
+  if (prophetEl) {
+    prophetEl.textContent = Number(summary.avgGatewayPredictability ?? 0).toFixed(2);
   }
 }
 
@@ -326,6 +366,54 @@ function applyState(payload) {
   renderPacketsTable(latestSnapshot.packets);
   renderEvents(latestSnapshot.eventLog);
   drawScene(latestSnapshot);
+  drawTelemetryChart(latestSnapshot.telemetryHistory || []);
+}
+
+function drawTelemetryChart(history) {
+  if (!telemetryCtx || !telemetryCanvas) return;
+  const w = telemetryCanvas.width;
+  const h = telemetryCanvas.height;
+  telemetryCtx.clearRect(0, 0, w, h);
+  telemetryCtx.fillStyle = '#06101c';
+  telemetryCtx.fillRect(0, 0, w, h);
+
+  telemetryCtx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+  telemetryCtx.lineWidth = 1;
+  for (const pct of [25, 50, 75]) {
+    const y = h - (pct / 100) * (h - 20) - 10;
+    telemetryCtx.beginPath();
+    telemetryCtx.moveTo(0, y);
+    telemetryCtx.lineTo(w, y);
+    telemetryCtx.stroke();
+  }
+
+  if (history.length < 2) {
+    telemetryCtx.fillStyle = '#94a3b8';
+    telemetryCtx.font = '12px system-ui, sans-serif';
+    telemetryCtx.fillText('Collecting live battery, PDR, and PRoPHET samples...', 14, h / 2);
+    return;
+  }
+
+  const plotLine = (selector, color, dashed = false) => {
+    telemetryCtx.save();
+    telemetryCtx.strokeStyle = color;
+    telemetryCtx.lineWidth = 2.2;
+    if (dashed) telemetryCtx.setLineDash([5, 4]);
+    telemetryCtx.beginPath();
+    history.forEach((pt, idx) => {
+      const x = (idx / (history.length - 1)) * (w - 20) + 10;
+      const val = Math.max(0, Math.min(100, selector(pt)));
+      const y = h - (val / 100) * (h - 20) - 10;
+      if (idx === 0) telemetryCtx.moveTo(x, y);
+      else telemetryCtx.lineTo(x, y);
+    });
+    telemetryCtx.stroke();
+    telemetryCtx.restore();
+  };
+
+  plotLine((p) => p.avgBatteryPct, '#38bdf8');
+  plotLine((p) => p.sosPdrPct, '#4ade80');
+  plotLine((p) => (p.avgPredictability ?? 0) * 100, '#fbbf24', true);
 }
 
 canvas.addEventListener('click', async (e) => {

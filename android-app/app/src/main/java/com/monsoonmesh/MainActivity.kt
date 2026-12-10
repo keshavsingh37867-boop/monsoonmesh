@@ -99,6 +99,8 @@ class MainActivity : ComponentActivity() {
                             onAttachPhoto = viewModel::attachCapturedPhoto,
                             onVoiceRecordState = viewModel::setVoiceRecordingState,
                             onClearAttachments = viewModel::clearAttachments,
+                            onToggleStrobe = viewModel::toggleSosStrobe,
+                            onToggleSiren = viewModel::toggleRescueSiren,
                             onSimulatePeerPin = viewModel::simulateIncomingFloodPin,
                             modifier = Modifier.padding(innerPadding)
                         )
@@ -110,6 +112,8 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onToggleDemoMode = viewModel::toggleDemoMode,
                             onSetDemoBattery = viewModel::setDemoBatteryPct,
+                            onGatewayUrlChange = viewModel::updateGatewayUrl,
+                            onSyncGatewayNow = viewModel::syncToGatewayNow,
                             modifier = Modifier.padding(innerPadding)
                         )
                     }

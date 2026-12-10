@@ -14,6 +14,7 @@ import {
   encodeWifiBundle,
   decodeWifiBundle,
   toHex,
+  fromHex,
 } from './packetCodec.mjs';
 import { generateIdentity } from './crypto.mjs';
 import {
@@ -77,6 +78,7 @@ export class MeshSimulation {
     this.activeWifiSessions = []; // visual + protocol active P2P links
     this.activeBlePulses = [];
     this.eventLog = [];
+    this.telemetryHistory = [];
     this.metrics = {
       bleFramesSent: 0,
       bleFramesSuppressedByCache: 0,
@@ -100,6 +102,7 @@ export class MeshSimulation {
     this.activeWifiSessions = [];
     this.activeBlePulses = [];
     this.eventLog = [];
+    this.telemetryHistory = [];
     this.tick = 0;
 
     if (scenario === ScenarioPreset.FLOODED_ARCHIPELAGO_SCF) {
@@ -279,6 +282,7 @@ export class MeshSimulation {
       patrolWaypoints: cfg.patrolWaypoints ?? null,
       waypointIdx: 0,
       hasInternet: Boolean(cfg.hasInternet),
+      gatewayPredictability: cfg.hasInternet ? 1.0 : cfg.role === 'BOAT' ? 0.25 : 0.05,
       batteryPct,
       batteryMahRemaining: (batteryPct / 100) * BATTERY_CAPACITY_MAH,
       energyConsumedMah: 0,
@@ -592,6 +596,15 @@ export class MeshSimulation {
           if (!receiver.lastPolicy?.bleScanningActive) continue;
           if (distM(sender, receiver) > this.bleRangeM) continue;
 
+          // PRoPHET delivery predictability update on peer radio encounter
+          if (!receiver.hasInternet && sender.gatewayPredictability > receiver.gatewayPredictability) {
+            receiver.gatewayPredictability = Math.min(
+              0.99,
+              receiver.gatewayPredictability +
+                (1 - receiver.gatewayPredictability) * 0.35 * sender.gatewayPredictability
+            );
+          }
+
           const decoded = decodeBeacon(item.beaconBytes);
           const msgId = decoded.messageId;
 
@@ -746,8 +759,170 @@ export class MeshSimulation {
       node.energyConsumedMah += eMah;
       node.batteryMahRemaining = Math.max(0, node.batteryMahRemaining - eMah);
       node.batteryPct = Number(((node.batteryMahRemaining / BATTERY_CAPACITY_MAH) * 100).toFixed(3));
+      if (!node.hasInternet) {
+        node.gatewayPredictability = Math.max(0.02, node.gatewayPredictability * 0.9985);
+      }
       this.metrics.totalEnergyMah += eMah;
     }
+
+    if (this.tick === 1 || this.tick % 5 === 0) {
+      const s = this.getSummaryMetrics();
+      this.telemetryHistory.push({
+        tick: this.tick,
+        avgBatteryPct: s.avgBatteryPct,
+        sosPdrPct: s.sosPdrPct,
+        avgPredictability: s.avgGatewayPredictability,
+      });
+      if (this.telemetryHistory.length > 90) {
+        this.telemetryHistory.shift();
+      }
+    }
+  }
+
+  /**
+   * Ingest a real emergency alert + ECDSA-signed MMBD bundle uploaded from an Android phone
+   * (or field gateway) over HTTP `/api/gateway/ingest`.
+   */
+  ingestExternalGatewayUpload({ beaconHex, bundleBase64 = null, deviceLabel = 'Android-Field-Node' }) {
+    if (typeof beaconHex !== 'string' || beaconHex.length !== 48) {
+      throw new Error('beaconHex must be a 48-character hex string (24 bytes)');
+    }
+    const beaconBytes = fromHex(beaconHex);
+    const decoded = decodeBeacon(beaconBytes);
+
+    let signatureVerified = false;
+    let mediaPreview = null;
+    let notePreview = null;
+    let bulkBytes = 0;
+
+    if (bundleBase64) {
+      const rawBundle = new Uint8Array(Buffer.from(bundleBase64, 'base64'));
+      bulkBytes = rawBundle.length;
+      const items = decodeWifiBundle(rawBundle, { requireSignature: true });
+      if (items.length > 0) {
+        signatureVerified = items.every((it) => it.signatureVerified);
+        const first = items[0];
+        const p = first.payload;
+        if (first.kind === 0) {
+          notePreview = new TextDecoder().decode(p);
+        } else if (first.kind === 2) {
+          const isJpeg = p.length >= 3 && p[0] === 0xff && p[1] === 0xd8 && p[2] === 0xff;
+          const isWebp =
+            p.length >= 12 &&
+            p[0] === 0x52 &&
+            p[1] === 0x49 &&
+            p[2] === 0x46 &&
+            p[3] === 0x46;
+          if (isJpeg || isWebp) {
+            const mime = isJpeg ? 'image/jpeg' : 'image/webp';
+            mediaPreview = {
+              mime,
+              bytes: p.length,
+              dataUrl: `data:${mime};base64,${Buffer.from(p).toString('base64')}`,
+            };
+          } else {
+            notePreview = `[Binary photo payload: ${p.length} bytes]`;
+          }
+        } else if (first.kind === 1) {
+          mediaPreview = {
+            mime: 'audio/mp4',
+            bytes: p.length,
+            dataUrl: `data:audio/mp4;base64,${Buffer.from(p).toString('base64')}`,
+          };
+        }
+      }
+    }
+
+    const fieldId = `FIELD-${decoded.senderTag.toString(16).toUpperCase().padStart(4, '0')}`;
+    const mappedX = Math.max(
+      90,
+      Math.min(WORLD_WIDTH_M - 180, (decoded.lon - BASE_LON) * METERS_PER_DEG_LON)
+    );
+    const mappedY = Math.max(
+      90,
+      Math.min(WORLD_HEIGHT_M - 90, (decoded.lat - BASE_LAT) * METERS_PER_DEG_LAT)
+    );
+    let fieldNode = this.nodes.find((n) => n.id === fieldId);
+    if (!fieldNode) {
+      fieldNode = this._addNode({
+        id: fieldId,
+        role: 'CITIZEN',
+        x: Number.isFinite(mappedX) ? mappedX : 280,
+        y: Number.isFinite(mappedY) ? mappedY : 380,
+        speedMps: 0,
+        batteryPct: decoded.batteryPct,
+      });
+      fieldNode.senderTag = decoded.senderTag;
+      fieldNode.liveDeviceLabel = deviceLabel;
+    } else {
+      fieldNode.batteryPct = decoded.batteryPct;
+    }
+
+    const gatewayNode = this.nodes.find((n) => n.hasInternet) ?? this.nodes[0];
+    const messageIdHex = '0x' + decoded.messageId.toString(16).padStart(8, '0');
+    this.packetsRegistry.set(decoded.messageId, {
+      messageId: decoded.messageId,
+      originNodeId: `${fieldId} (${deviceLabel})`,
+      type: decoded.type,
+      typeName: decoded.typeName,
+      priority: decoded.priority,
+      waterDepthCm: decoded.waterDepthCm,
+      peopleCount: decoded.peopleCount,
+      hasBulk: Boolean(bundleBase64),
+      bulkBytes,
+      createdTick: this.tick,
+      hex: beaconHex,
+      deliveredToGatewayTick: this.tick,
+      deliveredLatencySec: 0,
+      bulkDeliveredToGatewayTick: bundleBase64 ? this.tick : null,
+      deliveryHops: 1,
+      deliveryPath: [fieldId, gatewayNode?.id ?? 'GW-HQ'],
+      ackedByOriginTick: this.tick,
+      reachedNodes: new Set([fieldId, gatewayNode?.id ?? 'GW-HQ']),
+      signatureVerified,
+      mediaPreview,
+      notePreview,
+      isLiveDevice: true,
+    });
+    this.metrics.gatewayUploads += 1;
+    if (signatureVerified) {
+      this.metrics.cryptoSignedBundles += 1;
+      this.metrics.cryptoVerifiedBundles += 1;
+    }
+
+    const ackId = this.nextMsgId >>> 0;
+    this.nextMsgId += 1;
+    const gwCoords = gatewayNode ? xyToLatLon(gatewayNode.x, gatewayNode.y) : { lat: decoded.lat, lon: decoded.lon };
+    const ackBytes = encodeBeacon({
+      type: MessageType.GATEWAY_ACK,
+      priority: DEFAULT_PRIORITY[MessageType.GATEWAY_ACK],
+      flags: Flags.IS_GATEWAY,
+      messageId: ackId,
+      senderTag: gatewayNode?.senderTag ?? 0x9001,
+      hopCount: 0,
+      maxHops: 14,
+      lat: gwCoords.lat,
+      lon: gwCoords.lon,
+      waterDepthCm: 0,
+      batteryPct: 100,
+      peopleCount: 0,
+      ackTargetMessageId: decoded.messageId,
+    });
+
+    this._log(
+      'LIVE_GATEWAY_INGEST',
+      `${deviceLabel} (${fieldId}) uploaded ${decoded.typeName} ${messageIdHex} (ECDSA=${signatureVerified})`,
+      { messageId: decoded.messageId, deviceLabel }
+    );
+
+    return {
+      ok: true,
+      messageIdHex,
+      signatureVerified,
+      ackBeaconHex: toHex(ackBytes),
+      mediaPreview: mediaPreview ? { mime: mediaPreview.mime, bytes: mediaPreview.bytes } : null,
+      notePreview,
+    };
   }
 
   advance(seconds) {
@@ -782,6 +957,13 @@ export class MeshSimulation {
         ? Number((((BATTERY_CAPACITY_MAH * 0.75) / (avgEnergyPerNodeMah / (this.tick / 3600)))).toFixed(1))
         : null;
 
+    const avgGatewayPredictability = Number(
+      (
+        this.nodes.reduce((acc, n) => acc + (n.gatewayPredictability ?? 0), 0) /
+        Math.max(1, this.nodes.length)
+      ).toFixed(3)
+    );
+
     return {
       tick: this.tick,
       strategy: this.strategy,
@@ -795,6 +977,7 @@ export class MeshSimulation {
       medianLatencySec: percentile(latencies, 0.5),
       p95SosLatencySec: percentile(sosLatencies, 0.95),
       avgBatteryPct: Number(avgBatteryPct.toFixed(2)),
+      avgGatewayPredictability,
       depletedNodes,
       avgEnergyPerNodeMah: Number(avgEnergyPerNodeMah.toFixed(2)),
       estimatedSurvivalHours,
@@ -849,9 +1032,14 @@ export class MeshSimulation {
         deliveryPath: p.deliveryPath,
         ackedByOriginTick: p.ackedByOriginTick,
         reachedCount: p.reachedNodes.size,
-        cryptoSigned: p.hasBulk,
+        cryptoSigned: p.hasBulk || Boolean(p.signatureVerified),
+        signatureVerified: Boolean(p.signatureVerified),
+        isLiveDevice: Boolean(p.isLiveDevice),
+        mediaPreview: p.mediaPreview ?? null,
+        notePreview: p.notePreview ?? null,
         hex: p.hex,
       })),
+      telemetryHistory: this.telemetryHistory,
       summary: this.getSummaryMetrics(),
       eventLog: this.eventLog.slice(0, 35),
     };

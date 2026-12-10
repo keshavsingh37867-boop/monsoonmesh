@@ -159,7 +159,16 @@
             <dt>ECDSA P-256 Verified</dt>
             <dd id="kpi-crypto">0</dd>
           </div>
+          <div class="kpi-card">
+            <dt>PRoPHET Gateway Score</dt>
+            <dd id="kpi-prophet">0.00</dd>
+          </div>
         </dl>
+
+        <figure class="telemetry-figure">
+          <canvas id="telemetry-chart" width="600" height="170" aria-label="Time-series chart of average node battery, SOS delivery rate, and PRoPHET gateway predictability"></canvas>
+          <figcaption class="panel-hint">Blue: Avg Battery % &middot; Green: SOS PDR % &middot; Amber: PRoPHET Reachability</figcaption>
+        </figure>
       </section>
     </aside>
 
@@ -227,6 +236,7 @@
       <button type="button" id="hex-dialog-close" class="btn">Close</button>
     </div>
     <p id="hex-dialog-summary" class="panel-hint"></p>
+    <div id="hex-dialog-media" class="media-preview" hidden></div>
     <pre id="hex-dialog-body" class="hex-dump"></pre>
   </dialog>
 

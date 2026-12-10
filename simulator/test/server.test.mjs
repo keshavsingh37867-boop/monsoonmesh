@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSimulatorServer } from '../src/server.mjs';
+import { encodeBeacon, decodeBeacon, encodeWifiBundle, toHex, fromHex, MessageType, Flags } from '../src/packetCodec.mjs';
+import { generateIdentity } from '../src/crypto.mjs';
 
 test('Simulator HTTP server serves dashboard assets and interactive API endpoints', async () => {
   const { server } = createSimulatorServer({ port: 0 });
@@ -76,6 +78,55 @@ test('Simulator HTTP server serves dashboard assets and interactive API endpoint
     assert.equal(resetRes.status, 200);
     const resetData = await resetRes.json();
     assert.equal(resetData.snapshot.scenario, 'flooded_archipelago_scf');
+
+    // Live Gateway Bridge ingest test with ECDSA P-256 signed JPEG bundle
+    const phoneId = generateIdentity();
+    const beacon = encodeBeacon({
+      type: MessageType.SOS_CRITICAL,
+      flags: Flags.HAS_BULK_WIFI | Flags.NEEDS_MEDICAL | Flags.ACK_REQUESTED,
+      messageId: 0xfeedface,
+      senderTag: phoneId.senderTag,
+      hopCount: 0,
+      maxHops: 12,
+      lat: 19.076,
+      lon: 72.8777,
+      waterDepthCm: 205,
+      batteryPct: 55,
+      peopleCount: 3,
+    });
+    const fakeJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const bundle = encodeWifiBundle([{ beaconBytes: beacon, kind: 2, payload: fakeJpeg }], phoneId);
+    const ingestRes = await fetch(`${baseUrl}/api/gateway/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        beaconHex: toHex(beacon),
+        bundleBase64: Buffer.from(bundle).toString('base64'),
+        deviceLabel: 'Pixel-Test',
+      }),
+    });
+    assert.equal(ingestRes.status, 200);
+    const ingested = await ingestRes.json();
+    assert.equal(ingested.ok, true);
+    assert.equal(ingested.signatureVerified, true);
+    assert.equal(ingested.mediaPreview.mime, 'image/jpeg');
+    const ackDecoded = decodeBeacon(fromHex(ingested.ackBeaconHex));
+    assert.equal(ackDecoded.type, MessageType.GATEWAY_ACK);
+    assert.equal(ackDecoded.ackTargetMessageId, 0xfeedface);
+
+    // Reject forged senderTag on Gateway ingest
+    const attacker = generateIdentity();
+    const spoofedBundle = encodeWifiBundle([{ beaconBytes: beacon, kind: 2, payload: fakeJpeg }], attacker);
+    const spoofRes = await fetch(`${baseUrl}/api/gateway/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        beaconHex: toHex(beacon),
+        bundleBase64: Buffer.from(spoofedBundle).toString('base64'),
+        deviceLabel: 'Spoofer',
+      }),
+    });
+    assert.equal(spoofRes.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

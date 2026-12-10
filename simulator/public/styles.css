@@ -534,6 +534,48 @@
     line-height: 1.5;
   }
 
+  .telemetry-figure {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  #telemetry-chart {
+    display: block;
+    inline-size: 100%;
+    block-size: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 0.5rem;
+    background-color: #06101c;
+  }
+
+  .media-preview {
+    margin-block: 0.6rem;
+    padding: 0.75rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-subtle);
+
+    figure {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+
+    img {
+      max-inline-size: 100%;
+      max-block-size: 260px;
+      object-fit: contain;
+      border-radius: 0.35rem;
+    }
+
+    audio {
+      inline-size: 100%;
+    }
+  }
+
   @media (prefers-contrast: more) {
     .panel, .kpi-card, .btn, .table-wrapper {
       border-width: 2px;

@@ -25,12 +25,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +43,7 @@ import androidx.core.content.ContextCompat
 import com.monsoonmesh.media.MediaCaptureHelper
 import com.monsoonmesh.protocol.PacketCodec.MessageType
 import com.monsoonmesh.ui.MeshUiState
+import com.monsoonmesh.ui.theme.MonsoonAmber
 import com.monsoonmesh.ui.theme.MonsoonCyan
 import com.monsoonmesh.ui.theme.MonsoonSafeGreen
 import com.monsoonmesh.ui.theme.MonsoonSosRed
@@ -55,6 +56,8 @@ fun SosScreen(
     onAttachPhoto: (ByteArray) -> Unit,
     onVoiceRecordState: (Boolean, ByteArray?) -> Unit,
     onClearAttachments: () -> Unit,
+    onToggleStrobe: () -> Unit,
+    onToggleSiren: () -> Unit,
     onSimulatePeerPin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -107,10 +110,38 @@ fun SosScreen(
                 )
                 Text(text = state.lastStatusBanner, style = MaterialTheme.typography.bodyMedium)
                 Text(
+                    text = if (state.geoFix.isLiveFix) {
+                        "GPS LIVE (${state.geoFix.provider}): %.5f, %.5f (±%.0fm)".format(
+                            state.geoFix.lat,
+                            state.geoFix.lon,
+                            state.geoFix.accuracyM
+                        )
+                    } else {
+                        "GPS acquiring fix (fallback: %.4f, %.4f)".format(state.geoFix.lat, state.geoFix.lon)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.geoFix.isLiveFix) MonsoonSafeGreen else MonsoonAmber
+                )
+                Text(
                     text = "ECDSA P-256 ID: ${state.identityTagHex} · Tier: ${state.policy.tier} · Battery ${state.batteryPct}%",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onToggleStrobe,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (state.strobeActive) "Stop SOS Strobe" else "SOS Morse Strobe")
+            }
+            OutlinedButton(
+                onClick = onToggleSiren,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (state.sirenActive) "Stop Siren" else "Rescue Siren")
             }
         }
 

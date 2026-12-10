@@ -17,6 +17,9 @@ import androidx.core.app.NotificationCompat
 import com.monsoonmesh.R
 import com.monsoonmesh.ble.BleDiscoveryManager
 import com.monsoonmesh.data.MeshDatabaseHelper
+import com.monsoonmesh.location.GeoFix
+import com.monsoonmesh.location.LocationHelper
+import com.monsoonmesh.network.GatewaySyncClient
 import com.monsoonmesh.protocol.MeshCrypto
 import com.monsoonmesh.protocol.MeshRouter
 import com.monsoonmesh.protocol.PacketCodec
@@ -43,10 +46,22 @@ class MeshForegroundService : Service() {
         fun getService(): MeshForegroundService = this@MeshForegroundService
     }
 
+    data class DiscoveredBlePeer(
+        val senderTag: Int,
+        val address: String,
+        val rssiDbm: Int,
+        val lat: Double,
+        val lon: Double,
+        val waterDepthCm: Int,
+        val wifiDirectReady: Boolean,
+        val lastSeenMs: Long
+    )
+
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private lateinit var dbHelper: MeshDatabaseHelper
+    private lateinit var locationHelper: LocationHelper
     lateinit var router: MeshRouter
         private set
     private lateinit var bleManager: BleDiscoveryManager
@@ -62,6 +77,15 @@ class MeshForegroundService : Service() {
 
     private val _gatewayOnline = MutableStateFlow(false)
     val gatewayOnline: StateFlow<Boolean> = _gatewayOnline.asStateFlow()
+
+    private val _gatewayUrl = MutableStateFlow("http://127.0.0.1:8787")
+    val gatewayUrl: StateFlow<String> = _gatewayUrl.asStateFlow()
+
+    private val _discoveredPeers = MutableStateFlow<List<DiscoveredBlePeer>>(emptyList())
+    val discoveredPeers: StateFlow<List<DiscoveredBlePeer>> = _discoveredPeers.asStateFlow()
+
+    val currentFix: StateFlow<GeoFix>
+        get() = locationHelper.currentFix
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -84,6 +108,8 @@ class MeshForegroundService : Service() {
         startForeground(101, buildNotification("MonsoonMesh P2P Radio Active"))
 
         dbHelper = MeshDatabaseHelper(applicationContext)
+        locationHelper = LocationHelper(applicationContext)
+        locationHelper.start()
         val identity = MeshCrypto.getOrCreateAndroidIdentity()
         router = MeshRouter(localIdentity = identity)
         router.restorePersistedEntries(dbHelper.loadAllPackets())
@@ -115,6 +141,7 @@ class MeshForegroundService : Service() {
             onBeaconDiscovered = { raw, addr, rssi ->
                 val decision = router.onBleBeaconReceived(raw, _policy.value)
                 val pkt = decision.decoded ?: return@BleDiscoveryManager
+                recordDiscoveredPeer(pkt, addr, rssi)
                 if (decision.accepted) {
                     router.snapshotQueue().firstOrNull { it.beacon.messageId == pkt.messageId }
                         ?.let(dbHelper::upsertPacket)
@@ -178,19 +205,71 @@ class MeshForegroundService : Service() {
         }
     }
 
-    private fun flushQueueToGateway() {
+    fun setGatewayUrl(url: String) {
+        _gatewayUrl.value = url.trim()
+        appendLog("Rescue HQ Gateway endpoint -> ${_gatewayUrl.value}")
+    }
+
+    fun triggerManualGatewaySync() {
+        serviceScope.launch(Dispatchers.IO) {
+            flushQueueToGateway(allowHttpAttemptWhenOfflineFlag = true)
+        }
+    }
+
+    private fun recordDiscoveredPeer(pkt: PacketCodec.BeaconPacket, addr: String, rssi: Int) {
+        val now = System.currentTimeMillis()
+        val updated = DiscoveredBlePeer(
+            senderTag = pkt.senderTag,
+            address = addr,
+            rssiDbm = rssi,
+            lat = pkt.lat,
+            lon = pkt.lon,
+            waterDepthCm = pkt.waterDepthCm,
+            wifiDirectReady = pkt.hasBulkWifi,
+            lastSeenMs = now
+        )
+        val current = _discoveredPeers.value.filterNot { it.senderTag == pkt.senderTag }
+        _discoveredPeers.value = (listOf(updated) + current).take(20)
+    }
+
+    private fun flushQueueToGateway(allowHttpAttemptWhenOfflineFlag: Boolean = false) {
         val pending = router.snapshotQueue().filter {
             it.beacon.type != PacketCodec.MessageType.GATEWAY_ACK
         }
-        for (item in pending) {
-            val ackEntry = router.markUploadedAndCreateAck(
-                targetMessageId = item.beacon.messageId,
-                lat = item.beacon.lat,
-                lon = item.beacon.lon
-            )
-            dbHelper.deletePacket(item.beacon.messageId)
-            dbHelper.upsertPacket(ackEntry)
-            appendLog("Gateway uploaded ${item.beacon.messageIdHex()} -> injected GATEWAY_ACK tombstone")
+        if (pending.isEmpty()) return
+        serviceScope.launch(Dispatchers.IO) {
+            val targetUrl = _gatewayUrl.value
+            for (item in pending) {
+                val res = if (targetUrl.isNotBlank() && (router.hasGatewayUplink || allowHttpAttemptWhenOfflineFlag)) {
+                    GatewaySyncClient.uploadPacket(targetUrl, item, router.localIdentity)
+                } else {
+                    GatewaySyncClient.GatewayUploadResult(success = false, error = "Offline")
+                }
+
+                if (res.success && res.ackBeaconBytes != null) {
+                    router.onBleBeaconReceived(res.ackBeaconBytes, _policy.value)
+                    dbHelper.deletePacket(item.beacon.messageId)
+                    router.snapshotQueue().firstOrNull {
+                        it.beacon.type == PacketCodec.MessageType.GATEWAY_ACK &&
+                            it.beacon.ackTargetMessageId == item.beacon.messageId
+                    }?.let(dbHelper::upsertPacket)
+                    appendLog(
+                        "HQ uploaded ${item.beacon.messageIdHex()} (sigVerified=${res.signatureVerified}) -> received live GATEWAY_ACK"
+                    )
+                } else if (router.hasGatewayUplink) {
+                    val fix = locationHelper.currentFix.value
+                    val ackEntry = router.markUploadedAndCreateAck(
+                        targetMessageId = item.beacon.messageId,
+                        lat = fix.lat,
+                        lon = fix.lon
+                    )
+                    dbHelper.deletePacket(item.beacon.messageId)
+                    dbHelper.upsertPacket(ackEntry)
+                    appendLog("Gateway queued locally (${res.error ?: "no HQ server"}) -> injected GATEWAY_ACK")
+                } else {
+                    appendLog("HQ sync unreachable (${res.error}); retained in DTN queue")
+                }
+            }
         }
     }
 
@@ -233,18 +312,21 @@ class MeshForegroundService : Service() {
 
     fun submitLocalAlert(
         type: PacketCodec.MessageType,
-        lat: Double,
-        lon: Double,
+        lat: Double?,
+        lon: Double?,
         waterDepthCm: Int,
         peopleCount: Int,
         needsMedical: Boolean,
         bulkPayloadBytes: ByteArray?,
         bulkKind: PacketCodec.BundlePayloadKind = PacketCodec.BundlePayloadKind.TEXT_JSON
     ): MeshRouter.QueuedEntry {
+        val fix = locationHelper.currentFix.value
+        val useLat = lat ?: fix.lat
+        val useLon = lon ?: fix.lon
         val entry = router.originateAlert(
             type = type,
-            lat = lat,
-            lon = lon,
+            lat = useLat,
+            lon = useLon,
             waterDepthCm = waterDepthCm,
             peopleCount = peopleCount,
             batteryPct = readBatteryPct(),
@@ -254,7 +336,10 @@ class MeshForegroundService : Service() {
         )
         dbHelper.upsertPacket(entry)
         appendLog(
-            "Signed & queued ${type.name} ${entry.beacon.messageIdHex()} (bulk=${bulkPayloadBytes?.size ?: 0}B)"
+            "Signed & queued ${type.name} ${entry.beacon.messageIdHex()} @ %.4f,%.4f (bulk=${bulkPayloadBytes?.size ?: 0}B)".format(
+                useLat,
+                useLon
+            )
         )
         if (router.hasGatewayUplink) {
             flushQueueToGateway()
@@ -265,6 +350,7 @@ class MeshForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        locationHelper.stop()
         bleManager.stopAdvertising()
         bleManager.stopScanning()
         wifiDirectManager.unregister()

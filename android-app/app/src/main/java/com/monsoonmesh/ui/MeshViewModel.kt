@@ -1,16 +1,23 @@
 package com.monsoonmesh.ui
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.monsoonmesh.location.GeoFix
+import com.monsoonmesh.location.LocationHelper
+import com.monsoonmesh.media.DistressSignalHelper
+import com.monsoonmesh.network.GatewaySyncClient
 import com.monsoonmesh.protocol.MeshCrypto
 import com.monsoonmesh.protocol.MeshRouter
 import com.monsoonmesh.protocol.PacketCodec
 import com.monsoonmesh.protocol.PowerPolicyEngine
 import com.monsoonmesh.service.MeshForegroundService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -27,8 +34,12 @@ data class RadarPeer(
 data class MeshUiState(
     val demoMode: Boolean = true,
     val gatewayOnline: Boolean = false,
+    val gatewayUrl: String = "http://127.0.0.1:8787",
     val batteryPct: Int = 68,
     val identityTagHex: String = "0x0000",
+    val geoFix: GeoFix = GeoFix(),
+    val strobeActive: Boolean = false,
+    val sirenActive: Boolean = false,
     val attachedPhotoBytes: ByteArray? = null,
     val attachedVoiceBytes: ByteArray? = null,
     val isRecordingVoice: Boolean = false,
@@ -39,15 +50,17 @@ data class MeshUiState(
     val lastStatusBanner: String = "Offline P2P BLE + Wi-Fi Direct Standby"
 )
 
-class MeshViewModel : ViewModel() {
+class MeshViewModel(application: Application) : AndroidViewModel(application) {
     private val demoIdentity = MeshCrypto.generateSoftwareIdentity()
     private val demoRouter = MeshRouter(localIdentity = demoIdentity)
+    private val distressHelper = DistressSignalHelper(application)
+    private val localLocationHelper = LocationHelper(application)
     private var boundService: MeshForegroundService? = null
 
     private val _uiState = MutableStateFlow(
         MeshUiState(
             identityTagHex = "0x%04X".format(demoIdentity.senderTag),
-            peers = defaultDemoPeers(),
+            peers = defaultDemoPeers(GeoFix()),
             logs = listOf(
                 "ECDSA P-256 Identity 0x%04X ready; BLE 0xFD7A active".format(demoIdentity.senderTag)
             )
@@ -55,17 +68,59 @@ class MeshViewModel : ViewModel() {
     )
     val uiState: StateFlow<MeshUiState> = _uiState.asStateFlow()
 
+    init {
+        localLocationHelper.start()
+        viewModelScope.launch {
+            localLocationHelper.currentFix.collect { fix ->
+                if (_uiState.value.demoMode) {
+                    _uiState.update { it.copy(geoFix = fix, peers = defaultDemoPeers(fix)) }
+                }
+            }
+        }
+    }
+
     fun attachService(service: MeshForegroundService) {
         boundService = service
         viewModelScope.launch {
-            service.policy.collect { p ->
+            combine(
+                service.policy,
+                service.currentFix,
+                service.discoveredPeers,
+                service.gatewayOnline,
+                service.gatewayUrl
+            ) { policy, fix, peers, online, url ->
+                arrayOf(policy, fix, peers, online, url)
+            }.collect { values ->
                 if (!_uiState.value.demoMode) {
+                    val policy = values[0] as PowerPolicyEngine.RadioPolicy
+                    val fix = values[1] as GeoFix
+                    @Suppress("UNCHECKED_CAST")
+                    val rawPeers = values[2] as List<MeshForegroundService.DiscoveredBlePeer>
+                    val online = values[3] as Boolean
+                    val url = values[4] as String
+
+                    val mappedPeers = rawPeers.map { peer ->
+                        RadarPeer(
+                            id = "0x%04X".format(peer.senderTag),
+                            label = "Node 0x%04X (${peer.address.takeLast(5)})".format(peer.senderTag),
+                            role = if (peer.waterDepthCm > 0) "CITIZEN" else "VOLUNTEER",
+                            distanceM = LocationHelper.distanceMeters(fix.lat, fix.lon, peer.lat, peer.lon)
+                                .coerceIn(3f, 250f),
+                            bearingDeg = LocationHelper.bearingDegrees(fix.lat, fix.lon, peer.lat, peer.lon),
+                            rssiDbm = peer.rssiDbm,
+                            wifiDirectReady = peer.wifiDirectReady
+                        )
+                    }
+
                     _uiState.update {
                         it.copy(
                             identityTagHex = "0x%04X".format(service.router.localSenderTag),
-                            policy = p,
+                            policy = policy,
+                            geoFix = fix,
+                            peers = if (mappedPeers.isNotEmpty()) mappedPeers else it.peers,
                             queue = service.router.snapshotQueue(),
-                            gatewayOnline = service.gatewayOnline.value,
+                            gatewayOnline = online,
+                            gatewayUrl = url,
                             logs = service.logs.value
                         )
                     }
@@ -80,9 +135,77 @@ class MeshViewModel : ViewModel() {
             state.copy(
                 demoMode = enabled,
                 identityTagHex = "0x%04X".format(activeRouter.localSenderTag),
+                peers = if (enabled) defaultDemoPeers(state.geoFix) else state.peers,
                 queue = activeRouter.snapshotQueue(),
                 lastStatusBanner = if (enabled) "Hackathon Single-Phone Demo Mode" else "Live Hardware Radio Mode"
             )
+        }
+    }
+
+    fun updateGatewayUrl(url: String) {
+        _uiState.update { it.copy(gatewayUrl = url) }
+        boundService?.setGatewayUrl(url)
+    }
+
+    fun syncToGatewayNow() {
+        val state = _uiState.value
+        if (!state.demoMode && boundService != null) {
+            boundService?.triggerManualGatewaySync()
+            return
+        }
+        val items = demoRouter.snapshotQueue().filter {
+            it.beacon.type != PacketCodec.MessageType.GATEWAY_ACK
+        }
+        if (items.isEmpty()) {
+            _uiState.update { it.copy(logs = listOf("No pending alerts in queue to sync to HQ") + it.logs) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            for (item in items) {
+                val res = GatewaySyncClient.uploadPacket(state.gatewayUrl, item, demoIdentity)
+                if (res.success && res.ackBeaconBytes != null) {
+                    demoRouter.onBleBeaconReceived(res.ackBeaconBytes, state.policy)
+                    _uiState.update {
+                        it.copy(
+                            queue = demoRouter.snapshotQueue(),
+                            lastStatusBanner = "Uploaded to Live Rescue HQ Dashboard!",
+                            logs = listOf("HTTP Bridge uploaded ${item.beacon.messageIdHex()} (sig=${res.signatureVerified}) -> ACK received") + it.logs
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(logs = listOf("HQ Bridge failed (${res.error}); check URL ${state.gatewayUrl}") + it.logs)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleSosStrobe() {
+        if (distressHelper.isStrobeActive()) {
+            distressHelper.stopSosStrobe()
+            _uiState.update {
+                it.copy(strobeActive = false, logs = listOf("SOS Morse flashlight strobe stopped") + it.logs)
+            }
+        } else {
+            distressHelper.startSosStrobe(viewModelScope)
+            _uiState.update {
+                it.copy(strobeActive = true, logs = listOf("SOS Morse flashlight strobe (... --- ...) active") + it.logs)
+            }
+        }
+    }
+
+    fun toggleRescueSiren() {
+        if (distressHelper.isSirenActive()) {
+            distressHelper.stopRescueSiren()
+            _uiState.update {
+                it.copy(sirenActive = false, logs = listOf("Acoustic rescue whistle siren stopped") + it.logs)
+            }
+        } else {
+            distressHelper.startRescueSiren(viewModelScope)
+            _uiState.update {
+                it.copy(sirenActive = true, logs = listOf("2.8-3.2 kHz acoustic rescue whistle siren active") + it.logs)
+            }
         }
     }
 
@@ -139,6 +262,7 @@ class MeshViewModel : ViewModel() {
         note: String
     ) {
         val state = _uiState.value
+        val fix = state.geoFix
         val (bulkBytes, bulkKind) = when {
             !attachBulkMedia -> null to PacketCodec.BundlePayloadKind.TEXT_JSON
             state.attachedPhotoBytes != null ->
@@ -152,8 +276,8 @@ class MeshViewModel : ViewModel() {
         if (!state.demoMode && boundService != null) {
             val entry = boundService!!.submitLocalAlert(
                 type = type,
-                lat = 19.0760,
-                lon = 72.8777,
+                lat = fix.lat,
+                lon = fix.lon,
                 waterDepthCm = waterDepthCm,
                 peopleCount = peopleCount,
                 needsMedical = needsMedical,
@@ -173,8 +297,8 @@ class MeshViewModel : ViewModel() {
 
         val entry = demoRouter.originateAlert(
             type = type,
-            lat = 19.0760,
-            lon = 72.8777,
+            lat = fix.lat,
+            lon = fix.lon,
             waterDepthCm = waterDepthCm,
             peopleCount = peopleCount,
             batteryPct = state.batteryPct,
@@ -196,7 +320,10 @@ class MeshViewModel : ViewModel() {
                 attachedVoiceBytes = null,
                 lastStatusBanner = "Signed SOS Burst Active: ${entry.beacon.messageIdHex()}",
                 logs = listOf(
-                    "ECDSA-signed ${bulkKind.name} (${bulkBytes?.size ?: 0}B) + BLE 24B TX [${hex.take(16)}...]"
+                    "ECDSA-signed ${bulkKind.name} (${bulkBytes?.size ?: 0}B) @ %.4f,%.4f + BLE 24B TX [${hex.take(16)}...]".format(
+                        fix.lat,
+                        fix.lon
+                    )
                 ) + it.logs
             )
         }
@@ -214,11 +341,27 @@ class MeshViewModel : ViewModel() {
                     )
                 }
             }
+            // Attempt real HTTP sync to Rescue HQ if reachable, otherwise run local simulated Gateway ACK
+            val syncAttempt = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                GatewaySyncClient.uploadPacket(state.gatewayUrl, entry, demoIdentity)
+            }
+            if (syncAttempt.success && syncAttempt.ackBeaconBytes != null) {
+                demoRouter.onBleBeaconReceived(syncAttempt.ackBeaconBytes, policy)
+                _uiState.update {
+                    it.copy(
+                        queue = demoRouter.snapshotQueue(),
+                        lastStatusBanner = "Live Rescue HQ received SOS & issued GATEWAY_ACK!",
+                        logs = listOf("HTTP Bridge -> Live Rescue HQ Dashboard verified & ACKed ${entry.beacon.messageIdHex()}") + it.logs
+                    )
+                }
+                return@launch
+            }
+
             delay(2200)
             val ackEntry = demoRouter.markUploadedAndCreateAck(
                 targetMessageId = entry.beacon.messageId,
-                lat = 19.0820,
-                lon = 72.8890
+                lat = fix.lat + 0.005,
+                lon = fix.lon + 0.006
             )
             val ackDecision = demoRouter.onBleBeaconReceived(ackEntry.beaconBytes, policy)
             _uiState.update {
@@ -234,6 +377,7 @@ class MeshViewModel : ViewModel() {
     }
 
     fun simulateIncomingFloodPin() {
+        val fix = _uiState.value.geoFix
         val peerIdentity = MeshCrypto.generateSoftwareIdentity()
         val incomingBytes = PacketCodec.encodeBeacon(
             PacketCodec.BeaconPacket(
@@ -243,8 +387,8 @@ class MeshViewModel : ViewModel() {
                 senderTag = peerIdentity.senderTag,
                 hopCount = 1,
                 maxHops = 10,
-                lat = 19.0772,
-                lon = 72.8789,
+                lat = fix.lat + 0.0008,
+                lon = fix.lon + 0.0009,
                 waterDepthCm = 215,
                 batteryPct = 42,
                 peopleCount = 0,
@@ -262,10 +406,29 @@ class MeshViewModel : ViewModel() {
         }
     }
 
-    private fun defaultDemoPeers(): List<RadarPeer> = listOf(
-        RadarPeer("V-01", "Volunteer Priya", "VOLUNTEER", 38f, 40f, -61, true),
-        RadarPeer("B-01", "NDRF Boat-04", "BOAT", 72f, 125f, -74, true),
-        RadarPeer("C-07", "Sector-2 Relay", "CITIZEN", 55f, 265f, -69, false),
-        RadarPeer("G-HQ", "Hillside Shelter", "GATEWAY", 118f, 82f, -84, true)
-    )
+    private fun defaultDemoPeers(fix: GeoFix): List<RadarPeer> {
+        val targets = listOf(
+            Triple("V-01", "Volunteer Priya", "VOLUNTEER") to Pair(fix.lat + 0.00032, fix.lon + 0.00028),
+            Triple("B-01", "NDRF Boat-04", "BOAT") to Pair(fix.lat - 0.00045, fix.lon + 0.00058),
+            Triple("C-07", "Sector-2 Relay", "CITIZEN") to Pair(fix.lat - 0.00012, fix.lon - 0.00052),
+            Triple("G-HQ", "Hillside Shelter", "GATEWAY") to Pair(fix.lat + 0.00022, fix.lon + 0.00105)
+        )
+        return targets.mapIndexed { idx, (meta, coords) ->
+            RadarPeer(
+                id = meta.first,
+                label = meta.second,
+                role = meta.third,
+                distanceM = LocationHelper.distanceMeters(fix.lat, fix.lon, coords.first, coords.second),
+                bearingDeg = LocationHelper.bearingDegrees(fix.lat, fix.lon, coords.first, coords.second),
+                rssiDbm = -61 - idx * 7,
+                wifiDirectReady = meta.third != "CITIZEN"
+            )
+        }
+    }
+
+    override fun onCleared() {
+        localLocationHelper.stop()
+        distressHelper.stopAll()
+        super.onCleared()
+    }
 }

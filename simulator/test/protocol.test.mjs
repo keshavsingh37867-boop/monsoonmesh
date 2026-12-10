@@ -179,3 +179,17 @@ test('MonsoonMesh Hybrid Adaptive achieves >=60% energy reduction vs Naive Alway
     'Expected >3x survival hours over always-on Wi-Fi Direct'
   );
 });
+
+test('PRoPHET encounter predictability propagates from Gateway and populates telemetry history', () => {
+  const sim = new MeshSimulation({
+    seed: 20260715,
+    scenario: ScenarioPreset.FLOODED_ARCHIPELAGO_SCF,
+    strategy: 'hybrid_adaptive',
+  });
+  const initialSummary = sim.getSummaryMetrics();
+  sim.triggerAlert({ nodeId: 'C-1', type: MessageType.SOS_CRITICAL, includeBulkMedia: true });
+  sim.advance(300);
+  const laterSummary = sim.getSummaryMetrics();
+  assert.ok(laterSummary.avgGatewayPredictability > initialSummary.avgGatewayPredictability);
+  assert.ok(sim.telemetryHistory.length >= 20);
+});
